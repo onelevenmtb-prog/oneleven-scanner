@@ -16,7 +16,16 @@
     .teacher{text-align:center;font-size:25px;font-weight:bold;margin-bottom:20px}
     #reader{display:none;background:#000;border-radius:12px;overflow:hidden}
     #reader video{width:100%!important;height:auto!important;display:block!important}
-    .bar{display:flex;gap:10px;margin:16px 0}.bar button{flex:1;white-space:nowrap}
+    .bar{display:flex;gap:8px;margin:16px 0}
+    .bar button{flex:1 1 0;min-width:0;white-space:normal;overflow-wrap:normal;line-height:1.18;font-size:clamp(12px,3.3vw,18px);padding:12px 4px;min-height:66px}
+    #searchQrBtn{background:#1d4ed8;color:#fff}
+    #modalBox .qrSearchResults{max-height:48vh;overflow-y:auto;margin:10px 0 14px}
+    #modalBox .qrSearchRow{padding:13px 10px;margin:9px 0;background:#f4f4f4;border-radius:12px}
+    #modalBox .qrSearchName{font-size:21px;font-weight:700;overflow-wrap:anywhere}
+    #modalBox .qrSearchCode{font-size:18px;margin-top:3px;color:#333}
+    #modalBox .qrSearchAction{font-size:18px;min-height:50px;width:100%;margin-top:10px;padding:9px 8px;background:#087a2f}
+    #modalBox .qrSearchMessage{font-size:17px;text-align:center;margin:10px 0}
+    #modalBox .qrSearchHint{font-size:16px;text-align:center;color:#555;margin:10px 0}
     button{font:inherit;font-size:20px;font-weight:bold;border:0;border-radius:14px;padding:19px 10px;min-height:66px;background:#111;color:#fff;-webkit-appearance:none;appearance:none;touch-action:manipulation}
     button.secondary{background:#fff;color:#111;border:2px solid #222}
     button:disabled{opacity:.55}
@@ -101,6 +110,7 @@
 
     <div class="bar">
       <button id="manualBtn" class="secondary" type="button">INSERISCI QR</button>
+      <button id="searchQrBtn" type="button">CERCA QR</button>
       <button id="finishBtn" type="button">FINE SCANSIONE</button>
     </div>
 
@@ -150,6 +160,7 @@ var allieviPagamento = [];
 var elencoQrPronto = false;
 var elencoQrCaricamento = false;
 var CACHE_QR_KEY = 'oneleven_qr_elenco_v1';
+var ricercaQrAperta = false; // Blocca la lettura da fotocamera solo durante la ricerca.
 
 // Evita che la fotocamera rilevi due volte di seguito lo stesso QR.
 // La prima lettura passa subito; le riletture dello stesso codice
@@ -1379,6 +1390,8 @@ function aggiornaElencoQr(){
 
       indicizzaElencoQr(r.allievi);
       salvaElencoQrCache(r.allievi);
+      // Se la finestra ricerca e' aperta, aggiorna i risultati appena Google risponde.
+      if(ricercaQrAperta) aggiornaRisultatiRicercaQr();
 
       if(r.maestro){
         document.getElementById('teacherName').textContent='Scanner '+r.maestro;
@@ -1552,6 +1565,120 @@ function showModalHtml(h){
 
 function closeModal(){
   document.getElementById('modal').style.display='none';
+}
+
+// =============================================================
+// CERCA QR - Solo lettura dell'anagrafica gia' caricata da Google.
+// L'inserimento usa onResolved/addItem/choosePL e la normale
+// conferma finale (FINE SCANSIONE -> REGISTRA LEZIONE).
+// =============================================================
+function normalizzaRicercaQr(t){
+  var s=String(t||'').trim().toLocaleLowerCase('it');
+  // Consenti la ricerca anche senza digitare gli accenti (es. Niccolo).
+  if(typeof s.normalize==='function') s=s.normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+  return s.replace(/\s+/g,' ');
+}
+
+function apriRicercaQr(){
+  if(!TOKEN){
+    setLast('Apri lo scanner dal link personale per cercare gli allievi.','error');
+    return;
+  }
+  ricercaQrAperta=true;
+  showModalHtml(
+    '<h2>CERCA QR ALLIEVO</h2>'+ 
+    '<p class="qrSearchHint">Inserisci almeno 3 lettere del nome o del cognome.</p>'+ 
+    '<input id="qrSearchInput" type="text" autocomplete="off" autocapitalize="off" placeholder="Nome o cognome" aria-label="Nome o cognome">'+
+    '<p id="qrSearchStatus" class="qrSearchMessage" aria-live="polite">Digita almeno 3 lettere</p>'+ 
+    '<div id="qrSearchResults" class="qrSearchResults"></div>'+ 
+    '<p class="qrSearchHint">INSERISCI PRESENZA aggiunge il nominativo alla lista. Per salvare su Google, usa poi FINE SCANSIONE.</p>'+ 
+    '<button id="qrSearchClose" class="choice secondary" type="button">CHIUDI RICERCA</button>'
+  );
+  document.getElementById('qrSearchInput').addEventListener('input',aggiornaRisultatiRicercaQr);
+  document.getElementById('qrSearchClose').addEventListener('click',chiudiRicercaQr);
+  // Aggiorna la rubrica dal backend ufficiale senza nuove API o scritture.
+  aggiornaElencoQr();
+  aggiornaRisultatiRicercaQr();
+  setTimeout(function(){
+    var c=document.getElementById('qrSearchInput');
+    if(c && ricercaQrAperta)c.focus();
+  },100);
+}
+
+function chiudiRicercaQr(){
+  ricercaQrAperta=false;
+  closeModal();
+}
+
+function aggiornaRisultatiRicercaQr(){
+  if(!ricercaQrAperta) return;
+  var campo=document.getElementById('qrSearchInput');
+  var area=document.getElementById('qrSearchResults');
+  var stato=document.getElementById('qrSearchStatus');
+  if(!campo || !area || !stato) return;
+
+  area.textContent='';
+  var query=normalizzaRicercaQr(campo.value);
+  if(query.length<3){
+    stato.textContent='Digita almeno 3 lettere';
+    return;
+  }
+  if(!elencoQrPronto){
+    stato.textContent='Elenco allievi in caricamento...';
+    return;
+  }
+  var trovati=[];
+  Object.keys(qrMap).forEach(function(qr){
+    var a=qrMap[qr];
+    if(!a || !a.qr) return;
+    var cognome=normalizzaRicercaQr(a.cognome);
+    var nome=normalizzaRicercaQr(a.nome);
+    if(cognome.indexOf(query)!==-1 || nome.indexOf(query)!==-1 ||
+       (cognome+' '+nome).indexOf(query)!==-1 ||
+       (nome+' '+cognome).indexOf(query)!==-1){
+      trovati.push(a);
+    }
+  });
+  trovati.sort(function(a,b){
+    return String(a.cognome||'').localeCompare(String(b.cognome||''),'it',{sensitivity:'base'}) ||
+           String(a.nome||'').localeCompare(String(b.nome||''),'it',{sensitivity:'base'}) ||
+           String(a.qr||'').localeCompare(String(b.qr||''),'it');
+  });
+  stato.textContent=trovati.length===0?'Nessun allievo trovato':
+    (trovati.length===1?'1 allievo trovato':trovati.length+' allievi trovati');
+  trovati.forEach(function(a){
+    var r=document.createElement('div');
+    r.className='qrSearchRow';
+    var nome=document.createElement('div');
+    nome.className='qrSearchName';
+    nome.textContent=String(a.cognome||'')+' '+String(a.nome||'');
+    var qr=document.createElement('div');
+    qr.className='qrSearchCode';
+    qr.textContent='Codice: '+String(a.qr||'');
+    var btn=document.createElement('button');
+    btn.type='button';
+    btn.className='qrSearchAction';
+    btn.textContent=already(a.qr)?'GIÀ NELLA LISTA':'INSERISCI PRESENZA';
+    btn.disabled=already(a.qr);
+    btn.addEventListener('click',function(){
+      if(busy){
+        stato.textContent='Attendi la conclusione della scansione in corso.';
+        return;
+      }
+      if(already(a.qr)){
+        stato.textContent='Allievo già presente nella lista.';
+        aggiornaRisultatiRicercaQr();
+        return;
+      }
+      ricercaQrAperta=false;
+      // Stesso flusso dell'inserimento QR esistente, inclusa scelta PL.
+      onResolved(a);
+    });
+    r.appendChild(nome);
+    r.appendChild(qr);
+    r.appendChild(btn);
+    area.appendChild(r);
+  });
 }
 
 function manualQr(){
@@ -1789,7 +1916,7 @@ function startCamera(){
         disableFlip:true
       },
       function(txt){
-        if(!busy && !noteMode)handleQr(txt);
+        if(!busy && !noteMode && !ricercaQrAperta)handleQr(txt);
       },
       function(){}
     )
@@ -1821,6 +1948,7 @@ function startCamera(){
 document.getElementById('continueBtn').addEventListener('click',enterScanner);
 document.getElementById('startCameraBtn').addEventListener('click',startCamera);
 document.getElementById('manualBtn').addEventListener('click',manualQr);
+document.getElementById('searchQrBtn').addEventListener('click',apriRicercaQr);
 document.getElementById('finishBtn').addEventListener('click',finishScan);
 document.getElementById('paymentBtn').addEventListener('click',apriPagamento);
 document.getElementById('expenseBtn').addEventListener('click',apriSpesa);
